@@ -92,16 +92,28 @@ const kstToday = () => new Date(Date.now() + 9 * 3600e3).toISOString().slice(0, 
 const esc = s => String(s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 
 // ───────── 데이터 ─────────
-// 집계 기준: 매일 사이트에 공개된 전체 캐릭터·MULTI의 합계. 직접 수집한 날만 사용합니다.
+// 집계 기준: 지금까지 공개됐던 전체 캐릭터·MULTI의 합계. 사이트에서 내려간 항목은 마지막 값으로 누적에 남깁니다.
+// 순증은 전날과 그날 모두 공개된 항목의 증가분만 더합니다(항목이 빠지거나 새로 들어온 날에도 실제 이용 증가만 보이게).
 const counted = day => Object.keys(day.items);
 function prepare(raw, id) {
   const days = (raw.days || []).filter(d => !d.imported).sort((a, b) => a.date.localeCompare(b.date));
-  const abs = days.map(d => {
+  const last = {}; // 키별 마지막으로 본 [이름, View, Chat] — 빠진 항목은 이 값으로 누적에 남음
+  const abs = [], gain = [];
+  days.forEach((d, i) => {
+    let gv = 0, gc = 0;
+    for (const k of counted(d)) {
+      const it = d.items[k];
+      if (!it) continue;
+      const p = i > 0 ? days[i - 1].items[k] : null;
+      if (p) { gv += it[1] - p[1]; gc += it[2] - p[2]; }
+      last[k] = it;
+    }
     let v = 0, c = 0;
-    for (const k of counted(d)) { const it = d.items[k]; if (it) { v += it[1]; c += it[2]; } }
-    return { view: v, chat: c };
+    for (const it of Object.values(last)) { v += it[1]; c += it[2]; }
+    abs.push({ view: v, chat: c });
+    gain.push({ view: gv, chat: gc });
   });
-  return { source: raw.source, days, abs };
+  return { source: raw.source, days, abs, gain };
 }
 
 // 순증: 직전 수집과의 차이를 24시간 기준으로 환산(수집 시각이 밀려도 같은 잣대로 비교)
@@ -109,7 +121,7 @@ const MIN_GAP_H = 6; // 이보다 짧은 간격은 환산 오차가 커서 순�
 function gainAt(d, i, key) {
   if (i <= 0) return null;
   const hours = (new Date(d.days[i].captured_at) - new Date(d.days[i - 1].captured_at)) / 3600e3;
-  const raw = d.abs[i][key] - d.abs[i - 1][key];
+  const raw = d.gain[i][key];
   if (!(hours >= MIN_GAP_H)) return { raw, hours, norm: null };
   return { raw, hours, norm: Math.round(raw * 24 / hours) };
 }
@@ -477,23 +489,33 @@ function lineChart(el, days, series, o) {
 // ───────── 국가 탭: 그룹별 Chat 합계(캐릭터 vs MULTI, 일본 유형별) + 보조 지표 1개당 평균 ─────────
 // groups = [{ name, color, has(key, item) }] → 선 series(합계 또는 순증·점유율) + 날짜별 평균·개수
 function groupSeries(days, groups, mode) {
-  const tot = days.map(day => groups.map(g => {
-    let t = 0, c = 0;
-    for (const [k, v] of Object.entries(day.items)) if (g.has(k, v)) { t += v[2]; c++; }
-    return { t, c };
+  // t: 누적(내려간 항목은 마지막 값 유지), cur: 지금 공개된 항목 합계, c: 지금 공개된 개수, g: 전날·그날 모두 있는 항목의 증가분
+  const lastG = groups.map(() => ({}));
+  const tot = days.map((day, i) => groups.map((grp, gi) => {
+    let cur = 0, c = 0, g = 0;
+    for (const [k, v] of Object.entries(day.items)) {
+      if (!grp.has(k, v)) continue;
+      cur += v[2]; c++;
+      const p = i > 0 ? days[i - 1].items[k] : null;
+      if (p) g += v[2] - p[2];
+      lastG[gi][k] = v[2];
+    }
+    let t = 0;
+    for (const x of Object.values(lastG[gi])) t += x;
+    return { t, cur, c, g };
   }));
   const val = (gi, i) => {
     if (mode === "abs") return tot[i][gi].t;
     if (i < 1) return null;
     const hours = (new Date(days[i].captured_at) - new Date(days[i - 1].captured_at)) / 3600e3;
     if (!(hours >= MIN_GAP_H)) return null;
-    const g = tot[i][gi].t - tot[i - 1][gi].t;
+    const g = tot[i][gi].g;
     if (mode === "gain") return Math.round(g * 24 / hours);
-    const all = tot[i].reduce((a, q, j) => a + q.t - tot[i - 1][j].t, 0);
+    const all = tot[i].reduce((a, q) => a + q.g, 0);
     return all > 0 ? (g / all) * 100 : null;
   };
   return groups.map((g, gi) => {
-    const avg = days.map((_, i) => (tot[i][gi].c ? tot[i][gi].t / tot[i][gi].c : null));
+    const avg = days.map((_, i) => (tot[i][gi].c ? tot[i][gi].cur / tot[i][gi].c : null));
     const cnt = days.map((_, i) => tot[i][gi].c);
     return { name: g.name, color: g.color, unit: g.unit, axis: g.axis, vals: days.map((_, i) => val(gi, i)), avg, cnt,
       note: i => (avg[i] == null ? "" : `<small class="sc">평균 ${short(Math.round(avg[i]))} · ${cnt[i]}${g.unit}</small>`) };
