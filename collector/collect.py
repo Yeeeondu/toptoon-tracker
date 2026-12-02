@@ -156,6 +156,9 @@ def save(market: str, data: dict) -> None:
     (DATA_DIR / f"{market}.json").write_text(text, "utf-8")
 
 
+MIN_GAP_HOURS = 12  # 직전 수집과 최소 이만큼은 떨어져야 새로 수집
+
+
 def already_done(data: dict, today: str) -> bool:
     for day in data["days"]:
         if day["date"] == today and not day.get("imported"):
@@ -173,6 +176,14 @@ def collect_market(market: str, force: bool) -> bool:
     if not force and already_done(data, today):
         log(f"[{market}] 오늘 아침 수집이 이미 있어 건너뜁니다.")
         return True
+    # GitHub 예약 실행이 크게 밀려 직전 수집 직후(예: 자정 무렵)에 돌면 하루치 간격이 너무 짧아집니다.
+    # 직전 수집이 MIN_GAP_HOURS 안이면 건너뛰고 다음 회차를 기다립니다.
+    own = [d for d in data["days"] if not d.get("imported")]
+    if not force and own:
+        gap = (now - datetime.fromisoformat(own[-1]["captured_at"])).total_seconds() / 3600
+        if gap < MIN_GAP_HOURS:
+            log(f"[{market}] 직전 수집이 {gap:.1f}시간 전이라 건너뜁니다.")
+            return True
 
     lang = LANGS[market]
     found, listed = discover(base, lang)
