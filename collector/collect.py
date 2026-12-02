@@ -56,8 +56,9 @@ UA = (
     "(KHTML, like Gecko) Chrome/130.0 Safari/537.36"
 )
 
-LINK_RE = re.compile(r"detail/(character|content)/(\d+)")
-LISTED_RE = re.compile(r"""(?:href=["']?)/detail/(character|content)/([0-9]+)""", re.I)
+# 상세 페이지 종류(character=캐릭터, content=MULTI, 그 밖의 새 종류도 자동으로 수집·합산)
+LINK_RE = re.compile(r"detail/([a-z][a-z0-9_-]*)/(\d+)")
+LISTED_RE = re.compile(r"""(?:href=["']?)/detail/([a-z][a-z0-9_-]*)/([0-9]+)""", re.I)
 VIEW_RE = re.compile(r'\\?"viewCount\\?":\s*(\d+)')
 CHAT_RE = re.compile(r'\\?"chatCount\\?":\s*(\d+)')
 TITLE_RE = re.compile(r"<title>(.*?)</title>", re.S)
@@ -73,17 +74,28 @@ TAGS_RE = re.compile(r'\\?"hashtags\\?":\s*\[(.*?)\]', re.S)
 TYPED_MARKETS = {"jp"}
 
 
+# 알려진 유형 표시 태그. 이 밖에 '구분 태그'처럼 보이는 새 태그가 붙으면 "new:태그" 유형으로 따로 셉니다.
+KNOWN_LABELS = {
+    "TOPTOONチャットオリジナル実写": "live",
+    "TOPTOONチャットオリジナル": "original",
+    "韓国TOPTOONオリジナル": "original",
+    "クリエーター": "creator",
+}
+LABEL_HINT_RE = re.compile(r"オリジナル|実写|クリエーター|バーチャル|VTuber|コラボ|公式|AIアイドル|ライバー", re.I)
+TAG_RE = re.compile(r'\\?"((?:[^"\\]|\\u[0-9a-fA-F]{4})*)\\?"')
+
+
 def char_type(page: str) -> str:
     v = VIEW_RE.search(page)
     m = TAGS_RE.search(page, v.start() if v else 0)
-    tags = m.group(1) if m else ""
-    if "実写" in tags:
-        return "live"
-    if "オリジナル" in tags:
-        return "original"
-    if "クリエーター" in tags:
-        return "creator"
-    return "source"
+    tags = [t for t in TAG_RE.findall(m.group(1))] if m else []
+    for t in tags:                      # 1) 알려진 유형 태그
+        if t in KNOWN_LABELS:
+            return KNOWN_LABELS[t]
+    for t in tags:                      # 2) 처음 보는 구분 태그 → 새 유형
+        if LABEL_HINT_RE.search(t):
+            return "new:" + t
+    return "source"                     # 3) 그 외(웹툰·웹소설 원작 등)
 # 제목 "이름 AI 채팅 | ..." 에서 이름만 남깁니다(국가별 표기 포함).
 TITLE_TAIL_RE = re.compile(r"\s*AI\s?(채팅|聊天|Chat|チャット).*$", re.S)
 
@@ -224,8 +236,12 @@ def collect_market(market: str, force: bool) -> bool:
     counts = {
         "character": len(chars),                                  # 1:1 대화 가능한 캐릭터
         "scenario": sum(v[3] for v in chars if len(v) > 3),       # 캐릭터별 시나리오(시즌) 합계
-        "multi": len(items) - len(chars),                         # 여러 캐릭터 단체 대화(MULTI)
+        "multi": sum(1 for k in items if k.startswith("content:")),  # 여러 캐릭터 단체 대화(MULTI)
     }
+    kinds: dict[str, int] = {}                                    # 종류별 개수(새 종류가 생기면 자동으로 추가)
+    for k in items:
+        kinds[k.split(":")[0]] = kinds.get(k.split(":")[0], 0) + 1
+    counts["kinds"] = kinds
     if market in TYPED_MARKETS:                                   # 캐릭터 유형별 수(일본)
         types: dict[str, int] = {}
         for v in chars:
