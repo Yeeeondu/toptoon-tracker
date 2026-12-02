@@ -118,10 +118,22 @@ function prepare(raw, id) {
 
 // 순증: 직전 수집과의 차이를 24시간 기준으로 환산(수집 시각이 밀려도 같은 잣대로 비교)
 const MIN_GAP_H = 6; // 이보다 짧은 간격은 환산 오차가 커서 순증을 표시하지 않음
+// 비교 기준 수집: 바로 앞 수집이 MIN_GAP_H보다 가까우면(예약 실행이 밀려 몰린 경우) 그보다 앞선 수집과 비교
+const hoursBetween = (days, i, j) => (new Date(days[i].captured_at) - new Date(days[j].captured_at)) / 3600e3;
+function baseIdx(days, i) {
+  let j = i - 1;
+  while (j > 0 && hoursBetween(days, i, j) < MIN_GAP_H) j--;
+  return j;
+}
 function gainAt(d, i, key) {
   if (i <= 0) return null;
-  const hours = (new Date(d.days[i].captured_at) - new Date(d.days[i - 1].captured_at)) / 3600e3;
-  const raw = d.gain[i][key];
+  const j = baseIdx(d.days, i), hours = hoursBetween(d.days, i, j);
+  let raw = d.gain[i][key];
+  if (j !== i - 1) { // 두 수집 모두에 있는 항목의 증가분
+    const mi = key === "view" ? 1 : 2, a = d.days[j].items;
+    raw = 0;
+    for (const [k, it] of Object.entries(d.days[i].items)) if (a[k]) raw += it[mi] - a[k][mi];
+  }
   if (!(hours >= MIN_GAP_H)) return { raw, hours, norm: null };
   return { raw, hours, norm: Math.round(raw * 24 / hours) };
 }
@@ -386,8 +398,8 @@ function itemValue(d, i, k, mi, mode) {
   if (!it) return null;
   if (mode === "abs") return it[mi];
   if (i < 1) return null;
-  const p = d.days[i - 1].items[k];
-  const hours = (new Date(d.days[i].captured_at) - new Date(d.days[i - 1].captured_at)) / 3600e3;
+  const j = baseIdx(d.days, i), p = d.days[j].items[k];
+  const hours = hoursBetween(d.days, i, j);
   if (!p || !(hours >= MIN_GAP_H)) return null;
   const raw = it[mi] - p[mi];
   if (mode === "gain") return Math.round(raw * 24 / hours);
@@ -504,14 +516,22 @@ function groupSeries(days, groups, mode) {
     for (const x of Object.values(lastG[gi])) t += x;
     return { t, cur, c, g };
   }));
+  // 비교 기준이 바로 앞 수집이 아닐 때(간격이 너무 짧을 때)는 그 기준 수집과 직접 비교
+  const gainVs = (gi, i, j) => {
+    if (j === i - 1) return tot[i][gi].g;
+    let g = 0;
+    const a = days[j].items;
+    for (const [k, v] of Object.entries(days[i].items)) if (groups[gi].has(k, v) && a[k]) g += v[2] - a[k][2];
+    return g;
+  };
   const val = (gi, i) => {
     if (mode === "abs") return tot[i][gi].t;
     if (i < 1) return null;
-    const hours = (new Date(days[i].captured_at) - new Date(days[i - 1].captured_at)) / 3600e3;
+    const j = baseIdx(days, i), hours = hoursBetween(days, i, j);
     if (!(hours >= MIN_GAP_H)) return null;
-    const g = tot[i][gi].g;
+    const g = gainVs(gi, i, j);
     if (mode === "gain") return Math.round(g * 24 / hours);
-    const all = tot[i].reduce((a, q) => a + q.g, 0);
+    const all = groups.reduce((a, _, k) => a + gainVs(k, i, j), 0);
     return all > 0 ? (g / all) * 100 : null;
   };
   return groups.map((g, gi) => {
