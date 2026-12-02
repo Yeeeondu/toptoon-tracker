@@ -272,9 +272,23 @@ function renderAll() {
 // ───────── 국가 탭: 캐릭터·시나리오·MULTI 수 ─────────
 function dayCounts(day) {
   const ks = Object.keys(day.items);
-  const character = ks.filter(k => k.startsWith("character:")).length;
-  return { character, scenario: day.counts?.scenario ?? null, multi: ks.length - character };
+  const r = { character: 0, scenario: day.counts?.scenario ?? null, multi: 0 };
+  for (const k of ks) {
+    const kind = k.split(":")[0];
+    if (kind === "character") r.character++;
+    else if (kind === "content") r.multi++;
+    else r["kind:" + kind] = (r["kind:" + kind] || 0) + 1; // 사이트에 새로 생긴 종류
+  }
+  return r;
 }
+// 캐릭터·MULTI 말고 새로 생긴 상세 페이지 종류(있을 때만). 생긴 뒤로는 칸·선·합계에 자동으로 들어갑니다.
+const EXTRA_COLORS = ["--c7", "--c8", "--c3", "--c4", "--c5", "--c6"];
+function extraKinds(days) {
+  const set = new Set();
+  for (const day of days) for (const k of Object.keys(day.items)) { const kind = k.split(":")[0]; if (kind !== "character" && kind !== "content") set.add(kind); }
+  return [...set].sort();
+}
+const kindLabel = kind => ({ character: "캐릭터", content: "MULTI" })[kind] || `새 종류(${kind})`;
 const countLine = day => { const c = dayCounts(day); return `캐릭터 ${fmt(c.character)} · MULTI ${fmt(c.multi)}`; };
 const COUNT_DEFS = [
   { k: "character", label: "캐릭터", desc: "1:1 대화 가능한 캐릭터", unit: "명", color: "--c1" },
@@ -289,6 +303,13 @@ const TYPE_DEFS = [
   { k: "live", label: "실사", desc: "일본 탑툰챗 오리지널 중 실제 사람처럼 보이는 실사 캐릭터", unit: "명", color: "--c6" },
 ];
 const TYPED_MARKETS = ["jp"];
+// 처음 보는 구분 태그가 붙은 캐릭터는 수집기가 "new:태그"로 기록 → 그 태그 이름으로 칸을 자동 추가
+function typeDefs(days) {
+  const set = new Set();
+  for (const day of days) for (const v of Object.values(day.items)) if (typeof v[4] === "string" && v[4].startsWith("new:")) set.add(v[4]);
+  return TYPE_DEFS.concat([...set].sort().map((k, i) => ({ k, label: `새 유형 · ${k.slice(4)}`,
+    desc: "새로 등장한 구분 태그가 붙은 캐릭터(자동 추가)", unit: "명", color: EXTRA_COLORS[i % EXTRA_COLORS.length] })));
+}
 let typeCache = null;
 function typeKnown(days) {
   const known = {};
@@ -303,7 +324,7 @@ function dayTypes(market, days) {
   const hasAny = Object.keys(known).length > 0;
   const rows = days.map(day => {
     if (!hasAny) return {};
-    const r = Object.fromEntries(TYPE_DEFS.map(t => [t.k, 0]));
+    const r = Object.fromEntries(typeDefs(days).map(t => [t.k, 0]));
     for (const [k, v] of Object.entries(day.items)) {
       if (!k.startsWith("character:")) continue;
       const t = v[4] || known[k] || "source";
@@ -320,8 +341,10 @@ function drawCounts() {
   const typed = TYPED_MARKETS.includes(state.market);
   $("#types-wrap").hidden = !typed;
   if (!days.length) { el.innerHTML = `<div class="empty">아직 수집된 데이터가 없습니다</div>`; $("#types").innerHTML = ""; return; }
-  drawCountCards(el, COUNT_DEFS, days.map(dayCounts), days);
-  if (typed) drawCountCards($("#types"), TYPE_DEFS, dayTypes(state.market, days), days);
+  const extra = extraKinds(days).map((kind, i) => ({ k: "kind:" + kind, label: kindLabel(kind),
+    desc: "사이트에 새로 생긴 종류(자동 추가)", unit: "개", color: EXTRA_COLORS[i % EXTRA_COLORS.length] }));
+  drawCountCards(el, COUNT_DEFS.concat(extra), days.map(dayCounts), days);
+  if (typed) drawCountCards($("#types"), typeDefs(days), dayTypes(state.market, days), days);
 }
 
 function drawCountCards(el, defs, rows, days) {
@@ -565,7 +588,8 @@ function drawKinds() {
   drawGroupPanel({ plot: "#plot-kinds", legend: "#kinds-legend", avg: "#kinds-avg" }, [
     { name: "캐릭터", color: css("--c1"), unit: "명", has: k => k.startsWith("character:") },
     { name: "MULTI", color: css("--c2"), unit: "개", axis: "right", has: k => k.startsWith("content:") },
-  ], state.kmode, "캐릭터·MULTI Chat 합계");
+  ].concat(extraKinds(state.data[state.market].days).map((kind, i) => ({ name: kindLabel(kind), color: css(EXTRA_COLORS[i % EXTRA_COLORS.length]),
+    unit: "개", axis: "right", has: k => k.startsWith(kind + ":") }))), state.kmode, "캐릭터·MULTI Chat 합계");
 }
 function drawTypes() {
   const typed = TYPED_MARKETS.includes(state.market);
@@ -574,7 +598,7 @@ function drawTypes() {
   const days = state.data[state.market].days, known = typeKnown(days);
   $("#types-sub").textContent = "유형별 캐릭터 Chat 합계 · 원작 기반은 오른쪽 축, 나머지 셋은 왼쪽 축 · 아래 막대는 캐릭터 1명당 평균";
   drawGroupPanel({ plot: "#plot-types", legend: "#types-legend", avg: "#types-avg" },
-    TYPE_DEFS.map(t => ({ name: t.label, color: css(t.color), unit: "명", axis: t.k === "source" ? "right" : "left",
+    typeDefs(days).map(t => ({ name: t.label, color: css(t.color), unit: "명", axis: t.k === "source" ? "right" : "left",
       has: (k, v) => k.startsWith("character:") && (v[4] || known[k] || "source") === t.k })),
     state.tmode, "캐릭터 유형별 Chat 합계");
 }
@@ -621,7 +645,7 @@ function currentRows() {
       const [kind, id] = key.split(":");
       const p = prev[key];
       rows.push({
-        kind: kind === "content" ? "MULTI" : "캐릭터", name: koName(state.market, key, name || key), url: `${d.source}/detail/${kind}/${id}`,
+        kind: kindLabel(kind), name: koName(state.market, key, name || key), url: `${d.source}/detail/${kind}/${id}`,
         view, chat, dview: p ? view - p[1] : null, dchat: p ? chat - p[2] : null,
       });
     }
